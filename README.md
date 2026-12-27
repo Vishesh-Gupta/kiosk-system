@@ -63,6 +63,10 @@ make docker           # docker compose up --build (postgres + kiosk server)
 `kiosk_tui` is an interactive terminal client for browsing and editing movies
 over gRPC:
 
+![Movie list with the details pane](docs/kiosk-tui-main.png)
+
+![Editing a movie](docs/kiosk-tui-edit.png)
+
 ```bash
 make tui                                  # connects to localhost:50051
 ./build/kiosk_tui --address host:50051    # or set KIOSK_SERVER=host:50051
