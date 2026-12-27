@@ -72,24 +72,6 @@ make tui                                  # connects to localhost:50051
 
 ![Editing a movie](docs/kiosk-tui-edit.png)
 
-```
-╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ KIOSK   Movies  localhost:50051                                               ● online │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ Search type to filter by title or description                                 5 movies │
-├───────────────────────────────────────────────────┬────────────────────────────────────┤
-│ ID    Title                    Year  Len   Rating │                                    │
-├───────────────────────────────────────────────────┤ Pulp Fiction                       │
-│ 5     Pulp Fiction            1994  154m  R       │ 1994  ·  154 min  ·  Rated R       │
-│ 4     The Dark Knight         2008  152m  PG-13   │ ────────────────────────────────── │
-│ 3     Interstellar            2014  169m  PG-13   │ The lives of two mob hitmen        │
-│ 2     Inception               2010  148m  PG-13   │ intertwine                         │
-│ 1     The Matrix              1999  136m  R       │                                    │
-├───────────────────────────────────────────────────┴────────────────────────────────────┤
-│ ↑↓ select  / search  g go to id  n new  e edit  d delete  [ ] page  r refresh  q quit   │
-╰────────────────────────────────────────────────────────────────────────────────────────╯
-```
-
 | Key            | Action                                             |
 |----------------|----------------------------------------------------|
 | `↑` `↓`        | Move the selection (mouse works too)               |
