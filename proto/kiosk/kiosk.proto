@@ -64,13 +64,17 @@ message CreateMovieResponse {
   Movie movie = 3;
 }
 
+// Only the fields that are set are changed. Setting description or rating to
+// an empty string clears it; name, release_year and duration cannot be
+// cleared. Older clients that never set these fields explicitly keep working:
+// an unset field is still treated as "leave unchanged".
 message UpdateMovieRequest {
   int32 id = 1;
-  string name = 2;
-  int32 release_year = 3;
-  string description = 4;
-  int32 duration = 5;
-  string rating = 6;
+  optional string name = 2;
+  optional int32 release_year = 3;
+  optional string description = 4;
+  optional int32 duration = 5;
+  optional string rating = 6;
 }
 
 message UpdateMovieResponse {

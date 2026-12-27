@@ -13,6 +13,14 @@ CREATE TABLE IF NOT EXISTS movie (
 CREATE INDEX IF NOT EXISTS idx_movie_name ON movie(name);
 CREATE INDEX IF NOT EXISTS idx_movie_release_year ON movie(release_year);
 
+-- Trigram indexes let ListMovies' substring search (ILIKE '%term%') use an
+-- index instead of scanning every row. pg_trgm ships with PostgreSQL and is a
+-- trusted extension, so the database owner can enable it.
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX IF NOT EXISTS idx_movie_name_trgm ON movie USING gin (name gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS idx_movie_description_trgm
+  ON movie USING gin (description gin_trgm_ops);
+
 -- Seed data, inserted only into an empty table so the script can be re-run.
 INSERT INTO movie (name, release_year, description, duration, rating)
 SELECT * FROM (VALUES

@@ -373,6 +373,10 @@ void KioskApp::submitForm() {
     formError_ = "Year must be a whole number";
     return;
   }
+  if (year == 0) {
+    formError_ = "Year is required";
+    return;
+  }
   if (!parseNumber(formDuration_, duration)) {
     formError_ = "Duration must be a whole number of minutes";
     return;

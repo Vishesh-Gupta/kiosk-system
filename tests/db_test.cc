@@ -2,9 +2,11 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <thread>
 
 #include "test_support.h"
 
@@ -60,6 +62,29 @@ TEST(DBConfigTest, ConnectionStringQuotesValues) {
   EXPECT_NE(config.connectionString().find(R"(password='it\'s a \\secret')"), std::string::npos);
 }
 
+TEST(DBConfigTest, PoolSizeFromFileAndEnvironment) {
+  const std::string path = ::testing::TempDir() + "kiosk_db_pool_config.json";
+  {
+    std::ofstream out(path);
+    out << R"({"pool_size": 8})";
+  }
+  DBConfig config = DBConfig::loadFromFile(path);
+  std::remove(path.c_str());
+  EXPECT_EQ(config.poolSize, 8u);
+
+  setenv("DB_POOL_SIZE", "2", 1);
+  config.applyEnvironment();
+  EXPECT_EQ(config.poolSize, 2u);
+
+  // Out-of-range or non-numeric values keep the current size.
+  for (const char* bad : {"0", "65", "-3", "four", "3x"}) {
+    setenv("DB_POOL_SIZE", bad, 1);
+    config.applyEnvironment();
+    EXPECT_EQ(config.poolSize, 2u) << bad;
+  }
+  unsetenv("DB_POOL_SIZE");
+}
+
 TEST(DBTest, UnreachableDatabaseThrowsUnavailable) {
   DBConfig config;
   config.host = "127.0.0.1";
@@ -104,6 +129,27 @@ TEST_F(DBIntegrationTest, ExecReconnectsAfterDisconnect) {
   db.disconnect();
   EXPECT_EQ(db.exec("SELECT 2")[0][0].as<int>(), 2);
   EXPECT_TRUE(db.isConnected());
+}
+
+TEST_F(DBIntegrationTest, PoolRunsQueriesConcurrently) {
+  ASSERT_GE(db.poolSize(), 2u);
+  // Two 300ms sleeps finish in well under 600ms only if they overlap.
+  const auto start = std::chrono::steady_clock::now();
+  std::thread other([this] { db.exec("SELECT pg_sleep(0.3)"); });
+  db.exec("SELECT pg_sleep(0.3)");
+  other.join();
+  EXPECT_LT(std::chrono::steady_clock::now() - start, std::chrono::milliseconds(550));
+}
+
+TEST_F(DBIntegrationTest, ExhaustedPoolTimesOut) {
+  DBConfig config = DBConfig::load();
+  config.poolSize = 1;
+  DB single(config);
+  std::thread holder([&single] { single.exec("SELECT pg_sleep(6)"); });
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  EXPECT_THROW(single.exec("SELECT 1"), DBUnavailableException);
+  holder.join();
+  EXPECT_TRUE(single.ping());
 }
 
 TEST_F(DBIntegrationTest, SqlErrorThrowsDBException) {

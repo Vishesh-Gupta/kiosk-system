@@ -1,5 +1,6 @@
 #include "db.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -40,6 +41,20 @@ std::string jsonString(const json& config, const char* key, const std::string& f
   return it->dump();
 }
 
+// Parses a pool size, keeping `fallback` for anything that is not a number
+// from 1 to 64.
+std::size_t parsePoolSize(const std::string& value, std::size_t fallback) {
+  try {
+    std::size_t consumed = 0;
+    const long parsed = std::stol(value, &consumed);
+    if (consumed == value.size() && parsed >= 1 && parsed <= 64) {
+      return static_cast<std::size_t>(parsed);
+    }
+  } catch (const std::exception&) {
+  }
+  return fallback;
+}
+
 }  // namespace
 
 DBConfig DBConfig::load() {
@@ -68,6 +83,7 @@ DBConfig DBConfig::loadFromFile(const std::string& path) {
   config.port = jsonString(parsed, "port", config.port);
   config.username = jsonString(parsed, "username", config.username);
   config.password = jsonString(parsed, "password", config.password);
+  config.poolSize = parsePoolSize(jsonString(parsed, "pool_size", ""), config.poolSize);
   return config;
 }
 
@@ -77,6 +93,11 @@ void DBConfig::applyEnvironment() {
   overrideFromEnv("DB_PORT", port);
   overrideFromEnv("DB_USER", username);
   overrideFromEnv("DB_PASSWORD", password);
+  std::string pool;
+  overrideFromEnv("DB_POOL_SIZE", pool);
+  if (!pool.empty()) {
+    poolSize = parsePoolSize(pool, poolSize);
+  }
 }
 
 std::string DBConfig::connectionString() const {
@@ -85,43 +106,41 @@ std::string DBConfig::connectionString() const {
          " password=" + quoteConnValue(password) + " connect_timeout=5";
 }
 
-DB::DB(DBConfig config) : config(std::move(config)) {}
+DB::DB(DBConfig config) : config(std::move(config)) {
+  const std::size_t size = std::max<std::size_t>(this->config.poolSize, 1);
+  slots.resize(size);
+  // Hand out slot 0 first so a lightly loaded server reuses one connection.
+  for (std::size_t i = size; i > 0; --i) {
+    freeSlots.push_back(i - 1);
+  }
+}
 
 DB::~DB() {
   disconnect();
 }
 
-void DB::connect() {
-  std::lock_guard<std::mutex> lock(dbMutex);
-  connectLocked();
-}
-
-void DB::disconnect() {
-  std::lock_guard<std::mutex> lock(dbMutex);
-  disconnectLocked();
-}
-
-void DB::reconnect() {
-  std::lock_guard<std::mutex> lock(dbMutex);
-  disconnectLocked();
-  connectLocked();
-}
-
-bool DB::isConnected() const {
-  std::lock_guard<std::mutex> lock(dbMutex);
-  return conn != nullptr && conn->is_open();
-}
-
-bool DB::ping() {
-  try {
-    exec("SELECT 1");
-    return true;
-  } catch (const DBException&) {
-    return false;
+DB::Lease::~Lease() {
+  if (db == nullptr) {
+    return;
   }
+  {
+    std::lock_guard<std::mutex> lock(db->mutex);
+    db->freeSlots.push_back(index);
+  }
+  db->slotReleased.notify_one();
 }
 
-void DB::connectLocked() {
+DB::Lease DB::acquire() {
+  std::unique_lock<std::mutex> lock(mutex);
+  if (!slotReleased.wait_for(lock, kAcquireTimeout, [this] { return !freeSlots.empty(); })) {
+    throw DBUnavailableException("Timed out waiting for a free database connection");
+  }
+  const std::size_t index = freeSlots.back();
+  freeSlots.pop_back();
+  return Lease(*this, index);
+}
+
+void DB::openIfClosed(std::unique_ptr<pqxx::connection>& conn) const {
   if (conn && conn->is_open()) {
     return;
   }
@@ -133,27 +152,58 @@ void DB::connectLocked() {
   }
 }
 
-void DB::disconnectLocked() {
-  if (conn && conn->is_open()) {
-    conn->close();
+void DB::connect() {
+  Lease lease = acquire();
+  openIfClosed(lease.connection());
+}
+
+void DB::disconnect() {
+  std::lock_guard<std::mutex> lock(mutex);
+  for (std::size_t index : freeSlots) {
+    if (slots[index] && slots[index]->is_open()) {
+      slots[index]->close();
+    }
+    slots[index].reset();
   }
-  conn.reset();
+}
+
+void DB::reconnect() {
+  disconnect();
+  connect();
+}
+
+bool DB::isConnected() const {
+  std::lock_guard<std::mutex> lock(mutex);
+  // Slots in use belong to other threads, so only idle ones are inspected.
+  return std::any_of(freeSlots.begin(), freeSlots.end(), [this](std::size_t index) {
+    return slots[index] != nullptr && slots[index]->is_open();
+  });
+}
+
+bool DB::ping() {
+  try {
+    exec("SELECT 1");
+    return true;
+  } catch (const DBException&) {
+    return false;
+  }
 }
 
 pqxx::result DB::exec(std::string_view sql, const pqxx::params& params) {
-  std::lock_guard<std::mutex> lock(dbMutex);
+  Lease lease = acquire();
+  std::unique_ptr<pqxx::connection>& conn = lease.connection();
 
   // A broken connection is detected before the transaction commits, so it is
   // safe to reconnect and retry exactly once.
   for (int attempt = 0;; ++attempt) {
-    connectLocked();
+    openIfClosed(conn);
     try {
       pqxx::work txn(*conn);
       pqxx::result result = txn.exec(sql, params);
       txn.commit();
       return result;
     } catch (const pqxx::broken_connection& e) {
-      disconnectLocked();
+      conn.reset();
       if (attempt > 0) {
         throw DBUnavailableException("Database connection lost: " + std::string(e.what()));
       }

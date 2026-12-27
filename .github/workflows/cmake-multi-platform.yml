@@ -15,6 +15,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  format:
+    name: clang-format
+    # ubuntu-24.04 ships clang-format 18, the version the code is formatted with.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check formatting
+        run: |
+          clang-format --version
+          clang-format --dry-run --Werror src/*.cc src/*.h tests/*.cc tests/*.h
+
   build:
     name: ${{ matrix.name }}
     # Pinned rather than ubuntu-latest so the compiler (GCC 13) keeps matching

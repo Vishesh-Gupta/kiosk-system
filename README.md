@@ -108,9 +108,14 @@ seconds.
 |-------------------|--------------------------------------------------------------|---------------------|
 | Database settings | `config/config.json` (path overridable with `KIOSK_CONFIG`)  | see file            |
 | DB overrides      | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`    | unset               |
+| Connection pool   | `pool_size` in the config file, or `DB_POOL_SIZE` (1–64)     | `4`                 |
 | Listen address    | `KIOSK_ADDRESS`                                              | `0.0.0.0:50051`     |
 
 Environment variables take precedence over the config file.
+
+The server keeps up to `pool_size` database connections open, so that many
+requests run in parallel; further requests wait up to five seconds for a free
+connection and then fail with `UNAVAILABLE`.
 
 ## API
 
@@ -122,8 +127,13 @@ name and description), `CreateMovie`, `UpdateMovie`, `DeleteMovie` and
 - Successful calls return `OK` with `success = true`.
 - Errors use gRPC status codes: `INVALID_ARGUMENT` (bad input), `NOT_FOUND`,
   `UNAVAILABLE` (database unreachable) and `INTERNAL`.
-- `UpdateMovie` is a partial update: empty strings and zero numbers leave the
-  existing value unchanged.
+- `release_year` must be between 1888 and 9999, `duration` (minutes) must not
+  be negative, and `rating` is at most 10 characters.
+- `UpdateMovie` is a partial update: only the fields you set are changed (its
+  fields use proto3 `optional`, so an explicit `""` or `0` counts as set).
+  Setting `description` or `rating` to `""` clears it. Clients built against
+  the older proto, which never send empty values, still get "unset means
+  unchanged".
 
 The server also exposes gRPC reflection and the standard `grpc.health.v1.Health`
 service, so tools like [grpcurl](https://github.com/fullstorydev/grpcurl) work
