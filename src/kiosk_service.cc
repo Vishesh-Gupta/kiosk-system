@@ -38,7 +38,7 @@ constexpr const char* kSearchFilter =
 // one snapshot. Read from column index 8.
 constexpr const char* kTotalColumn = ", COUNT(*) OVER ()";
 
-Movie rowToMovie(const pqxx::row& row) {
+Movie rowToMovie(pqxx::row_ref row) {
   Movie movie;
   movie.set_id(row[0].as<int32_t>());
   movie.set_name(row[1].as<std::string>());

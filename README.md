@@ -18,7 +18,7 @@ Originally developed as a Movie Ticketing System, this project has evolved into 
 - Python 3 with [pipx](https://pipx.pypa.io/) (or pip)
 - [Conan 2](https://conan.io/) (`pipx install "conan>=2,<3"`, then `conan profile detect`)
 - CMake 3.22+
-- A C++17 compiler (GCC 11+ or Clang 14+)
+- A C++23 compiler (GCC 13+ or Clang 17+)
 - Docker (optional, for PostgreSQL and the container image)
 
 All C++ dependencies (gRPC, Protobuf, libpqxx/libpq, nlohmann_json, GoogleTest)
@@ -32,13 +32,14 @@ cd kiosk-system
 
 make build            # conan install + cmake configure + build into ./build
 # or, step by step:
-conan install . --output-folder=build --build=missing -s build_type=Release
+conan install . --output-folder=build --build=missing -s build_type=Release \
+  -s:a compiler.cppstd=23
 cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ```
 
 `make BUILD_TYPE=Debug build` builds the project in Debug while keeping the
-(prebuilt) dependencies in Release.
+dependencies in Release.
 
 The protobuf and gRPC sources are generated from `proto/kiosk/kiosk.proto`
 into `build/gen/` at build time.
