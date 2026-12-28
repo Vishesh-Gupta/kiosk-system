@@ -18,7 +18,7 @@ Originally developed as a Movie Ticketing System, this project has evolved into 
 - Python 3 with [pipx](https://pipx.pypa.io/) (or pip)
 - [Conan 2](https://conan.io/) (`pipx install "conan>=2,<3"`, then `conan profile detect`)
 - CMake 3.22+
-- A C++17 compiler (GCC 11+ or Clang 14+)
+- A C++23 compiler (GCC 13+ or Clang 17+)
 - Docker (optional, for PostgreSQL and the container image)
 
 All C++ dependencies (gRPC, Protobuf, libpqxx/libpq, nlohmann_json, GoogleTest)
@@ -32,13 +32,14 @@ cd kiosk-system
 
 make build            # conan install + cmake configure + build into ./build
 # or, step by step:
-conan install . --output-folder=build --build=missing -s build_type=Release
+conan install . --output-folder=build --build=missing -s build_type=Release \
+  -s:a compiler.cppstd=23
 cmake -S . -B build -DCMAKE_TOOLCHAIN_FILE=build/conan_toolchain.cmake -DCMAKE_BUILD_TYPE=Release
 cmake --build build --parallel
 ```
 
 `make BUILD_TYPE=Debug build` builds the project in Debug while keeping the
-(prebuilt) dependencies in Release.
+dependencies in Release.
 
 The protobuf and gRPC sources are generated from `proto/kiosk/kiosk.proto`
 into `build/gen/` at build time.
@@ -68,23 +69,9 @@ make tui                                  # connects to localhost:50051
 ./build/kiosk_tui --address host:50051    # or set KIOSK_SERVER=host:50051
 ```
 
-```
-╭────────────────────────────────────────────────────────────────────────────────────────╮
-│ KIOSK   Movies  localhost:50051                                               ● online │
-├────────────────────────────────────────────────────────────────────────────────────────┤
-│ Search type to filter by title or description                                 5 movies │
-├───────────────────────────────────────────────────┬────────────────────────────────────┤
-│ ID    Title                    Year  Len   Rating │                                    │
-├───────────────────────────────────────────────────┤ Pulp Fiction                       │
-│ 5     Pulp Fiction            1994  154m  R       │ 1994  ·  154 min  ·  Rated R       │
-│ 4     The Dark Knight         2008  152m  PG-13   │ ────────────────────────────────── │
-│ 3     Interstellar            2014  169m  PG-13   │ The lives of two mob hitmen        │
-│ 2     Inception               2010  148m  PG-13   │ intertwine                         │
-│ 1     The Matrix              1999  136m  R       │                                    │
-├───────────────────────────────────────────────────┴────────────────────────────────────┤
-│ ↑↓ select  / search  g go to id  n new  e edit  d delete  [ ] page  r refresh  q quit   │
-╰────────────────────────────────────────────────────────────────────────────────────────╯
-```
+![Movie list with the details pane](docs/kiosk-tui-main.png)
+
+![Editing a movie](docs/kiosk-tui-edit.png)
 
 | Key            | Action                                             |
 |----------------|----------------------------------------------------|
@@ -108,9 +95,14 @@ seconds.
 |-------------------|--------------------------------------------------------------|---------------------|
 | Database settings | `config/config.json` (path overridable with `KIOSK_CONFIG`)  | see file            |
 | DB overrides      | `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER`, `DB_PASSWORD`    | unset               |
+| Connection pool   | `pool_size` in the config file, or `DB_POOL_SIZE` (1–64)     | `4`                 |
 | Listen address    | `KIOSK_ADDRESS`                                              | `0.0.0.0:50051`     |
 
 Environment variables take precedence over the config file.
+
+The server keeps up to `pool_size` database connections open, so that many
+requests run in parallel; further requests wait up to five seconds for a free
+connection and then fail with `UNAVAILABLE`.
 
 ## API
 
@@ -122,8 +114,13 @@ name and description), `CreateMovie`, `UpdateMovie`, `DeleteMovie` and
 - Successful calls return `OK` with `success = true`.
 - Errors use gRPC status codes: `INVALID_ARGUMENT` (bad input), `NOT_FOUND`,
   `UNAVAILABLE` (database unreachable) and `INTERNAL`.
-- `UpdateMovie` is a partial update: empty strings and zero numbers leave the
-  existing value unchanged.
+- `release_year` must be between 1888 and 9999, `duration` (minutes) must not
+  be negative, and `rating` is at most 10 characters.
+- `UpdateMovie` is a partial update: only the fields you set are changed (its
+  fields use proto3 `optional`, so an explicit `""` or `0` counts as set).
+  Setting `description` or `rating` to `""` clears it. Clients built against
+  the older proto, which never send empty values, still get "unset means
+  unchanged".
 
 The server also exposes gRPC reflection and the standard `grpc.health.v1.Health`
 service, so tools like [grpcurl](https://github.com/fullstorydev/grpcurl) work

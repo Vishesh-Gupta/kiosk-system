@@ -373,6 +373,10 @@ void KioskApp::submitForm() {
     formError_ = "Year must be a whole number";
     return;
   }
+  if (year == 0) {
+    formError_ = "Year is required";
+    return;
+  }
   if (!parseNumber(formDuration_, duration)) {
     formError_ = "Duration must be a whole number of minutes";
     return;
@@ -710,8 +714,9 @@ Element KioskApp::renderForm() {
                 vbox({
                     vbox(std::move(rows)),
                     separator(),
-                    formError_.empty() ? text(creating ? "" : "Empty fields keep their value") | dim
-                                       : text(formError_) | color(Color::RedLight),
+                    formError_.empty()
+                        ? text(creating ? "" : "Clear rating or description to remove it") | dim
+                        : text(formError_) | color(Color::RedLight),
                     hbox({filler(), formSubmitting_ ? text("saving… ") | dim : text(""),
                           formButtons_->Render()}),
                     text("Tab next field · Enter save · Esc cancel") | dim | center,

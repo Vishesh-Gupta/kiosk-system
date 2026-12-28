@@ -4,6 +4,7 @@
 #include <iostream>
 #include <optional>
 #include <string>
+#include <vector>
 
 using grpc::ServerContext;
 using grpc::Status;
@@ -33,7 +34,11 @@ constexpr const char* kMovieColumns =
 constexpr const char* kSearchFilter =
     " WHERE name ILIKE '%' || $1 || '%' OR description ILIKE '%' || $1 || '%'";
 
-Movie rowToMovie(const pqxx::row& row) {
+// Appended to kMovieColumns by ListMovies so the page and its total come from
+// one snapshot. Read from column index 8.
+constexpr const char* kTotalColumn = ", COUNT(*) OVER ()";
+
+Movie rowToMovie(pqxx::row_ref row) {
   Movie movie;
   movie.set_id(row[0].as<int32_t>());
   movie.set_name(row[1].as<std::string>());
@@ -66,19 +71,55 @@ std::optional<std::string> nonEmpty(const std::string& value) {
   return value;
 }
 
-std::optional<int32_t> positive(int32_t value) {
-  if (value <= 0) {
-    return std::nullopt;
-  }
-  return value;
+// Counts characters rather than bytes, as PostgreSQL's VARCHAR(n) does.
+// Protobuf has already checked that string fields are valid UTF-8.
+size_t utf8Length(const std::string& value) {
+  return static_cast<size_t>(std::count_if(value.begin(), value.end(), [](char c) {
+    return (static_cast<unsigned char>(c) & 0xC0) != 0x80;
+  }));
 }
 
-Status validateMovieFields(int32_t release_year, int32_t duration) {
-  if (release_year < 0) {
-    return Status(StatusCode::INVALID_ARGUMENT, "release_year must not be negative");
+Status invalid(const std::string& message) {
+  return Status(StatusCode::INVALID_ARGUMENT, message);
+}
+
+Status validateName(const std::string& name) {
+  if (name.empty()) {
+    return invalid("Movie name is required");
   }
+  return Status::OK;
+}
+
+Status validateReleaseYear(int32_t year) {
+  if (year < KioskServiceImpl::kMinReleaseYear || year > KioskServiceImpl::kMaxReleaseYear) {
+    return invalid("release_year must be between " +
+                   std::to_string(KioskServiceImpl::kMinReleaseYear) + " and " +
+                   std::to_string(KioskServiceImpl::kMaxReleaseYear));
+  }
+  return Status::OK;
+}
+
+Status validateDuration(int32_t duration) {
   if (duration < 0) {
-    return Status(StatusCode::INVALID_ARGUMENT, "duration must not be negative");
+    return invalid("duration must not be negative");
+  }
+  return Status::OK;
+}
+
+Status validateRating(const std::string& rating) {
+  if (utf8Length(rating) > KioskServiceImpl::kMaxRatingLength) {
+    return invalid("rating must be at most " + std::to_string(KioskServiceImpl::kMaxRatingLength) +
+                   " characters");
+  }
+  return Status::OK;
+}
+
+// Returns the first failing status, or OK.
+Status firstError(std::initializer_list<Status> statuses) {
+  for (const Status& status : statuses) {
+    if (!status.ok()) {
+      return status;
+    }
   }
   return Status::OK;
 }
@@ -131,7 +172,7 @@ Status KioskServiceImpl::ListMovies(ServerContext* /*context*/, const ListMovies
   const std::string pattern = escapeLike(request->search_query());
 
   try {
-    std::string sql = std::string("SELECT ") + kMovieColumns + " FROM movie";
+    std::string sql = std::string("SELECT ") + kMovieColumns + kTotalColumn + " FROM movie";
     std::string countSql = "SELECT COUNT(*) FROM movie";
     pqxx::params params;
     pqxx::params countParams;
@@ -148,12 +189,18 @@ Status KioskServiceImpl::ListMovies(ServerContext* /*context*/, const ListMovies
     params.append(offset);
 
     pqxx::result rows = db.exec(sql, params);
-    pqxx::result count = db.exec(countSql, countParams);
+    int32_t total = 0;
+    if (!rows.empty()) {
+      total = rows[0][8].as<int32_t>();
+    } else if (offset > 0) {
+      // Paged past the end: no row carries the total, so count separately.
+      total = db.exec(countSql, countParams)[0][0].as<int32_t>();
+    }
 
     for (const auto& row : rows) {
       *response->add_movies() = rowToMovie(row);
     }
-    response->set_total_count(count[0][0].as<int32_t>());
+    response->set_total_count(total);
     response->set_success(true);
     response->set_message("Movies retrieved successfully");
     return Status::OK;
@@ -164,10 +211,9 @@ Status KioskServiceImpl::ListMovies(ServerContext* /*context*/, const ListMovies
 
 Status KioskServiceImpl::CreateMovie(ServerContext* /*context*/, const CreateMovieRequest* request,
                                      CreateMovieResponse* response) {
-  if (request->name().empty()) {
-    return Status(StatusCode::INVALID_ARGUMENT, "Movie name is required");
-  }
-  if (Status status = validateMovieFields(request->release_year(), request->duration());
+  if (Status status =
+          firstError({validateName(request->name()), validateReleaseYear(request->release_year()),
+                      validateDuration(request->duration()), validateRating(request->rating())});
       !status.ok()) {
     return status;
   }
@@ -191,34 +237,60 @@ Status KioskServiceImpl::CreateMovie(ServerContext* /*context*/, const CreateMov
 
 Status KioskServiceImpl::UpdateMovie(ServerContext* /*context*/, const UpdateMovieRequest* request,
                                      UpdateMovieResponse* response) {
-  // proto3 scalars have no presence, so empty strings and zero numbers mean
-  // "leave this field unchanged".
   if (request->id() <= 0) {
     return Status(StatusCode::INVALID_ARGUMENT, "id must be positive");
   }
-  if (Status status = validateMovieFields(request->release_year(), request->duration());
-      !status.ok()) {
-    return status;
+
+  // Only fields the client set are written. Column names are fixed strings;
+  // every value is bound as a parameter ($1 is the id).
+  std::vector<std::string> assignments;
+  pqxx::params params;
+  params.append(request->id());
+  auto assign = [&](const char* column, auto value) {
+    params.append(std::move(value));
+    assignments.push_back(std::string(column) + " = $" + std::to_string(assignments.size() + 2));
+  };
+
+  if (request->has_name()) {
+    if (Status status = validateName(request->name()); !status.ok()) {
+      return status;
+    }
+    assign("name", request->name());
   }
-  if (request->name().empty() && request->release_year() == 0 && request->description().empty() &&
-      request->duration() == 0 && request->rating().empty()) {
+  if (request->has_release_year()) {
+    if (Status status = validateReleaseYear(request->release_year()); !status.ok()) {
+      return status;
+    }
+    assign("release_year", request->release_year());
+  }
+  if (request->has_duration()) {
+    if (Status status = validateDuration(request->duration()); !status.ok()) {
+      return status;
+    }
+    assign("duration", request->duration());
+  }
+  // An empty description or rating clears the column.
+  if (request->has_description()) {
+    assign("description", nonEmpty(request->description()));
+  }
+  if (request->has_rating()) {
+    if (Status status = validateRating(request->rating()); !status.ok()) {
+      return status;
+    }
+    assign("rating", nonEmpty(request->rating()));
+  }
+  if (assignments.empty()) {
     return Status(StatusCode::INVALID_ARGUMENT, "No fields to update");
   }
 
+  std::string sql = "UPDATE movie SET ";
+  for (const std::string& assignment : assignments) {
+    sql += assignment + ", ";
+  }
+  sql += std::string("updated_at = CURRENT_TIMESTAMP WHERE id = $1 RETURNING ") + kMovieColumns;
+
   try {
-    pqxx::result result =
-        db.exec(std::string("UPDATE movie SET "
-                            "name = COALESCE($2, name), "
-                            "release_year = COALESCE($3, release_year), "
-                            "description = COALESCE($4, description), "
-                            "duration = COALESCE($5, duration), "
-                            "rating = COALESCE($6, rating), "
-                            "updated_at = CURRENT_TIMESTAMP "
-                            "WHERE id = $1 RETURNING ") +
-                    kMovieColumns,
-                pqxx::params{request->id(), nonEmpty(request->name()),
-                             positive(request->release_year()), nonEmpty(request->description()),
-                             positive(request->duration()), nonEmpty(request->rating())});
+    pqxx::result result = db.exec(sql, params);
     if (result.empty()) {
       return Status(StatusCode::NOT_FOUND, "Movie not found");
     }

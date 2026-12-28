@@ -121,11 +121,46 @@ TEST_F(KioskServiceTest, CreateRejectsInvalidInput) {
   {
     kiosk::CreateMovieRequest request;
     request.set_name(prefix + "Negative");
+    request.set_release_year(2000);
     request.set_duration(-5);
     grpc::ClientContext context;
     EXPECT_EQ(stub->CreateMovie(&context, request, &response).error_code(),
               grpc::StatusCode::INVALID_ARGUMENT);
   }
+  for (int32_t year : {0, 1887, 10000}) {
+    kiosk::CreateMovieRequest request;
+    request.set_name(prefix + "Bad year");
+    request.set_release_year(year);
+    grpc::ClientContext context;
+    EXPECT_EQ(stub->CreateMovie(&context, request, &response).error_code(),
+              grpc::StatusCode::INVALID_ARGUMENT)
+        << year;
+  }
+  {
+    // Longer than the VARCHAR(10) column: rejected up front rather than
+    // surfacing as a database error.
+    kiosk::CreateMovieRequest request;
+    request.set_name(prefix + "Long rating");
+    request.set_release_year(2000);
+    request.set_rating("NOT-RATED-YET");
+    grpc::ClientContext context;
+    grpc::Status status = stub->CreateMovie(&context, request, &response);
+    EXPECT_EQ(status.error_code(), grpc::StatusCode::INVALID_ARGUMENT);
+    EXPECT_EQ(status.error_message(), "rating must be at most 10 characters");
+  }
+}
+
+TEST_F(KioskServiceTest, RatingLengthCountsCharactersNotBytes) {
+  kiosk::CreateMovieRequest request;
+  request.set_name(prefix + "Unicode rating");
+  request.set_release_year(2000);
+  request.set_rating(
+      "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9");  // 10 chars, 20 bytes
+  kiosk::CreateMovieResponse response;
+  grpc::ClientContext context;
+  grpc::Status status = stub->CreateMovie(&context, request, &response);
+  ASSERT_TRUE(status.ok()) << status.error_message();
+  EXPECT_EQ(response.movie().rating(), request.rating());
 }
 
 TEST_F(KioskServiceTest, GetMissingMovieIsNotFound) {
@@ -151,6 +186,62 @@ TEST_F(KioskServiceTest, UpdateChangesOnlyProvidedFields) {
   EXPECT_EQ(response.movie().duration(), created.duration());
   EXPECT_EQ(response.movie().rating(), created.rating());
   EXPECT_EQ(response.movie().created_at(), created.created_at());
+}
+
+TEST_F(KioskServiceTest, UpdateClearsDescriptionAndRating) {
+  kiosk::Movie created = create("Clearable");
+  ASSERT_FALSE(created.description().empty());
+  ASSERT_FALSE(created.rating().empty());
+
+  kiosk::UpdateMovieRequest request;
+  request.set_id(created.id());
+  request.set_description("");
+  request.set_rating("");
+  kiosk::UpdateMovieResponse response;
+  grpc::ClientContext context;
+  grpc::Status status = stub->UpdateMovie(&context, request, &response);
+  ASSERT_TRUE(status.ok()) << status.error_message();
+
+  EXPECT_EQ(response.movie().description(), "");
+  EXPECT_EQ(response.movie().rating(), "");
+  EXPECT_EQ(response.movie().name(), created.name());
+  EXPECT_EQ(response.movie().duration(), created.duration());
+}
+
+TEST_F(KioskServiceTest, UpdateCanSetDurationToZero) {
+  kiosk::Movie created = create("Unknown length");
+  ASSERT_GT(created.duration(), 0);
+
+  kiosk::UpdateMovieRequest request;
+  request.set_id(created.id());
+  request.set_duration(0);
+  kiosk::UpdateMovieResponse response;
+  grpc::ClientContext context;
+  ASSERT_TRUE(stub->UpdateMovie(&context, request, &response).ok());
+  EXPECT_EQ(response.movie().duration(), 0);
+}
+
+TEST_F(KioskServiceTest, UpdateValidatesProvidedFields) {
+  kiosk::Movie created = create("Validated");
+  auto update = [&](auto setField) {
+    kiosk::UpdateMovieRequest request;
+    request.set_id(created.id());
+    setField(request);
+    kiosk::UpdateMovieResponse response;
+    grpc::ClientContext context;
+    return stub->UpdateMovie(&context, request, &response).error_code();
+  };
+  EXPECT_EQ(update([](auto& r) { r.set_name(""); }), grpc::StatusCode::INVALID_ARGUMENT);
+  EXPECT_EQ(update([](auto& r) { r.set_release_year(0); }), grpc::StatusCode::INVALID_ARGUMENT);
+  EXPECT_EQ(update([](auto& r) { r.set_duration(-1); }), grpc::StatusCode::INVALID_ARGUMENT);
+  EXPECT_EQ(update([](auto& r) { r.set_rating("ELEVEN-CHAR"); }),
+            grpc::StatusCode::INVALID_ARGUMENT);
+
+  // Nothing was written by the rejected requests.
+  kiosk::GetMovieResponse after;
+  ASSERT_TRUE(get(created.id(), &after).ok());
+  EXPECT_EQ(after.movie().name(), created.name());
+  EXPECT_EQ(after.movie().updated_at(), created.updated_at());
 }
 
 TEST_F(KioskServiceTest, UpdateRejectsEmptyAndMissing) {
@@ -223,6 +314,26 @@ TEST_F(KioskServiceTest, ListSearchesAndPaginates) {
   EXPECT_EQ(response.total_count(), 3);
   ASSERT_EQ(response.movies_size(), 1);
   EXPECT_EQ(response.movies(0).id(), ids[0]);
+
+  // Past the end there are no rows, but the total is still reported.
+  request.set_offset(10);
+  response.Clear();
+  {
+    grpc::ClientContext context;
+    ASSERT_TRUE(stub->ListMovies(&context, request, &response).ok());
+  }
+  EXPECT_EQ(response.total_count(), 3);
+  EXPECT_EQ(response.movies_size(), 0);
+
+  request.set_search_query(prefix + "No such movie");
+  request.set_offset(0);
+  response.Clear();
+  {
+    grpc::ClientContext context;
+    ASSERT_TRUE(stub->ListMovies(&context, request, &response).ok());
+  }
+  EXPECT_EQ(response.total_count(), 0);
+  EXPECT_EQ(response.movies_size(), 0);
 }
 
 TEST_F(KioskServiceTest, ListTreatsWildcardsLiterally) {

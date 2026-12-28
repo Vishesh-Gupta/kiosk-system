@@ -16,7 +16,8 @@ WORKDIR /kiosk
 # Resolve dependencies first so this layer is cached until conanfile.py changes.
 COPY conanfile.py .
 RUN --mount=type=cache,target=/root/.conan2/p \
-    conan install . --output-folder=build --build=missing -s build_type=Release
+    conan install . --output-folder=build --build=missing -s build_type=Release \
+        -s:a compiler.cppstd=23
 
 COPY CMakeLists.txt .
 COPY proto/ ./proto/

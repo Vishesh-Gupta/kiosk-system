@@ -17,6 +17,12 @@ class KioskServiceImpl final : public kiosk::Kiosk::Service {
   static constexpr int kDefaultPageSize = 100;
   static constexpr int kMaxPageSize = 1000;
 
+  // Accepted release years: from the first surviving film to any 4-digit year.
+  static constexpr int kMinReleaseYear = 1888;
+  static constexpr int kMaxReleaseYear = 9999;
+  // Matches the VARCHAR(10) rating column in sql/schema.sql.
+  static constexpr size_t kMaxRatingLength = 10;
+
   explicit KioskServiceImpl(DB& db);
 
   grpc::Status GetMovie(grpc::ServerContext* context, const kiosk::GetMovieRequest* request,

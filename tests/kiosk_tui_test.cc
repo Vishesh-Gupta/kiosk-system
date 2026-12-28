@@ -212,6 +212,41 @@ TEST_F(KioskTuiTest, EditsSelectedMovie) {
   EXPECT_EQ(app->movies()[0].name(), prefix + "Epsilon");
 }
 
+TEST_F(KioskTuiTest, EditCanClearDescription) {
+  kiosk::UpdateMovieRequest describe;
+  describe.set_id(createMovie("Iota"));
+  describe.set_description("Soon to be gone");
+  ASSERT_TRUE(client->UpdateMovie(describe).ok());
+  searchOwnMovies();
+  ASSERT_EQ(app->movies().size(), 1u);
+  ASSERT_FALSE(app->movies()[0].description().empty());
+
+  ui()->OnEvent(Event::Character('e'));
+  ASSERT_TRUE(app->formOpen());
+  const std::string description = app->movies()[0].description();
+  for (int i = 0; i < 4; ++i) {
+    ui()->OnEvent(Event::Tab);  // title -> year -> duration -> rating -> description
+  }
+  ui()->OnEvent(Event::End);
+  for (size_t i = 0; i < description.size(); ++i) {
+    ui()->OnEvent(Event::Backspace);
+  }
+  ui()->OnEvent(Event::Return);
+
+  EXPECT_FALSE(app->formOpen());
+  ASSERT_EQ(app->movies().size(), 1u);
+  EXPECT_EQ(app->movies()[0].description(), "");
+}
+
+TEST_F(KioskTuiTest, FormRequiresYear) {
+  ui()->OnEvent(Event::Character('n'));
+  typeText(ui(), prefix + "Kappa");
+  ui()->OnEvent(Event::Return);
+  EXPECT_TRUE(app->formOpen());
+  EXPECT_NE(renderText(ui()).find("Year is required"), std::string::npos);
+  EXPECT_FALSE(hasMovie("Kappa"));
+}
+
 TEST_F(KioskTuiTest, DeletesAfterConfirmation) {
   createMovie("Zeta");
   searchOwnMovies();

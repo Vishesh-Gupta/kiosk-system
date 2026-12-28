@@ -13,7 +13,8 @@ deps: $(TOOLCHAIN)
 
 $(TOOLCHAIN): conanfile.py
 	conan install . --output-folder=$(BUILD_DIR) --build=missing \
-		-s build_type=Release -s "&:build_type=$(BUILD_TYPE)"
+		-s build_type=Release -s "&:build_type=$(BUILD_TYPE)" \
+		-s:a compiler.cppstd=23
 
 configure: $(TOOLCHAIN)
 	cmake -S . -B $(BUILD_DIR) \
